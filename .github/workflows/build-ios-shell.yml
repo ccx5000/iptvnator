@@ -45,7 +45,10 @@ env:
 jobs:
   android-apk:
     # The called workflow's release job needs contents: write; a called job can
-    # only get the permissions the caller grants it, so raise it here.
+    # only get the permissions the caller grants it, so raise it here. Local
+    # reusable workflow calls do not resolve on pull_request events (the
+    # standalone APK workflow covers PR runs), so call it on dispatch/push only.
+    if: github.event_name != 'pull_request'
     uses: ./.github/workflows/build-tv-shell-apk.yml
     permissions:
       contents: write
