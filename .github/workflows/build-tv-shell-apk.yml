@@ -10,6 +10,16 @@ name: Build TV shell APK
 # docs/architecture/release-pipeline.md). Forks can untick `prerelease`.
 
 on:
+  workflow_call:
+    inputs:
+      create_release:
+        description: "Also publish the APK as a GitHub release"
+        type: boolean
+        default: false
+      prerelease:
+        description: "Mark it as a pre-release, never Latest (keep this on in the IPTVnator repository itself)"
+        type: boolean
+        default: true
   workflow_dispatch:
     inputs:
       create_release:

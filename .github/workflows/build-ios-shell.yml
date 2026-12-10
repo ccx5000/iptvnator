@@ -1,0 +1,157 @@
+name: Build iOS shell (IPA)
+
+# Builds the IPTVnator PWA from this repository, bundles it into the iOS shell
+# (ios-shell/) and packages an unsigned IPA, plus — via the reusable workflow —
+# the Android/Fire TV APK, so one manual run yields both mobile artifacts.
+# Signing the IPA requires an Apple Developer account; see ios-shell/README.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      create_release:
+        description: "Also publish the IPA and APK as a GitHub release"
+        type: boolean
+        default: false
+      prerelease:
+        description: "Mark it as a pre-release, never Latest"
+        type: boolean
+        default: true
+  pull_request:
+    paths:
+      - "ios-shell/**"
+      - ".github/workflows/build-ios-shell.yml"
+      - "package.json"
+      - "pnpm-lock.yaml"
+  push:
+    branches: [master]
+    paths:
+      - "ios-shell/**"
+      - ".github/workflows/build-ios-shell.yml"
+      - "package.json"
+      - "pnpm-lock.yaml"
+
+# Superseded PR pushes cancel their still-running build; master and manual runs
+# get a unique group (run_id), the same pattern as build-tv-shell-apk.yml.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  SHELL_DIR: ios-shell
+
+jobs:
+  android-apk:
+    # The called workflow's release job needs contents: write; a called job can
+    # only get the permissions the caller grants it, so raise it here. Local
+    # reusable workflow calls do not resolve on pull_request events (the
+    # standalone APK workflow covers PR runs), so call it on dispatch/push only.
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/build-tv-shell-apk.yml
+    permissions:
+      contents: write
+
+  ios-ipa:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6.1.0
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Build the PWA (same configuration as the Docker image)
+        shell: bash
+        env:
+          NX_TASKS_RUNNER_DYNAMIC_OUTPUT: false
+          BUILD_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          node tools/build/inject-build-commit.mjs
+          pnpm nx build web --configuration=pwa --skip-nx-cache
+          test -f dist/apps/web/index.html
+
+      - name: Bundle the PWA into the shell
+        shell: bash
+        run: |
+          "$SHELL_DIR/scripts/bundle-pwa.sh" dist/apps/web
+
+      - name: Generate the Xcode project
+        shell: bash
+        run: |
+          brew install xcodegen
+          cd "$SHELL_DIR"
+          xcodegen generate
+
+      - name: Archive the app (unsigned)
+        id: ipa
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project "$SHELL_DIR/iptvnator-ios.xcodeproj" \
+            -scheme iptvnator-ios \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            archive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGN_IDENTITY=""
+          APP=$(ls -d $RUNNER_TEMP/App.xcarchive/Products/Applications/*.app)
+          mkdir -p "$RUNNER_TEMP/Payload" dist
+          cp -R "$APP" "$RUNNER_TEMP/Payload/"
+          IPA="iptvnator-ios-shell-0.1.0-${GITHUB_SHA::7}.ipa"
+          (cd "$RUNNER_TEMP" && zip -qry "$GITHUB_WORKSPACE/dist/$IPA" Payload)
+          echo "IPA $IPA (unsigned — see ios-shell/README.md)"
+          echo "name=$IPA" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload the IPA as a workflow artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.ipa.outputs.name }}
+          path: dist/${{ steps.ipa.outputs.name }}
+          if-no-files-found: error
+
+  release:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.create_release }}
+    needs: [android-apk, ios-ipa]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download the mobile artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: "iptvnator-*"
+          merge-multiple: true
+          path: dist
+
+      - name: Publish a GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          TAG="mobile-shells-0.1.0-${GITHUB_RUN_NUMBER}"
+          FLAGS=(--prerelease --latest=false)
+          if [ "$PRERELEASE" != "true" ]; then FLAGS=(); fi
+          gh release create "$TAG" dist/iptvnator-tv-shell-*.apk dist/iptvnator-ios-shell-*.ipa \
+            --target "${GITHUB_SHA}" \
+            "${FLAGS[@]}" \
+            --title "IPTVnator mobile shells (build ${GITHUB_RUN_NUMBER})" \
+            --notes "Android/Fire TV APK (tv-shell/README.md) and unsigned iOS IPA (ios-shell/README.md). The APK installs with the Downloader app or adb install -r. The IPA is unsigned: re-sign it with Sideloadly/AltStore (free Apple ID) or open ios-shell in Xcode to sign it with a developer account."
+          echo "Release: https://github.com/${{ github.repository }}/releases/tag/$TAG"
