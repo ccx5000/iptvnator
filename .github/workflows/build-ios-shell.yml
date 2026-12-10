@@ -136,15 +136,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          PRERELEASE: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}0
+          PRERELEASE: ${{ inputs.prerelease }}
         run: |
           set -euo pipefail
-          TAG="mobile-shells-0.1.0-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}1"
+          TAG="mobile-shells-0.1.0-${GITHUB_RUN_NUMBER}"
           FLAGS=(--prerelease --latest=false)
           if [ "$PRERELEASE" != "true" ]; then FLAGS=(); fi
           gh release create "$TAG" dist/iptvnator-tv-shell-*.apk dist/iptvnator-ios-shell-*.ipa \
-            --target "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}2" \
-            "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}3" \
-            --title "IPTVnator mobile shells (build ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}1)" \
+            --target "${GITHUB_SHA}" \
+            "${FLAGS[@]}" \
+            --title "IPTVnator mobile shells (build ${GITHUB_RUN_NUMBER})" \
             --notes "Android/Fire TV APK (tv-shell/README.md) and unsigned iOS IPA (ios-shell/README.md). The APK installs with the Downloader app or adb install -r. The IPA is unsigned: re-sign it with Sideloadly/AltStore (free Apple ID) or open ios-shell in Xcode to sign it with a developer account."
           echo "Release: https://github.com/${{ github.repository }}/releases/tag/$TAG"
