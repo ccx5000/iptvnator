@@ -44,7 +44,11 @@ env:
 
 jobs:
   android-apk:
+    # The called workflow's release job needs contents: write; a called job can
+    # only get the permissions the caller grants it, so raise it here.
     uses: ./.github/workflows/build-tv-shell-apk.yml
+    permissions:
+      contents: write
 
   ios-ipa:
     runs-on: macos-15
